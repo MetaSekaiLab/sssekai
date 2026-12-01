@@ -1,16 +1,36 @@
 from collections import defaultdict
-from typing import BinaryIO, List, Mapping, Optional, Union, Tuple
+from typing import BinaryIO, List, Mapping, Optional, Union, Tuple, get_args, get_origin
 from logging import getLogger
 from dataclasses import dataclass, fields, is_dataclass, field, asdict
 from functools import cached_property
 from base64 import b64encode, b64decode
 import json
+import types
 
 logger = getLogger("sssekai.abcache")
 
 REGION_JP_EN = {"jp", "en"}
 REGION_ROW = {"tw", "kr", "cn"}
 REGION_OPTIONS = REGION_JP_EN | REGION_ROW
+
+# `Optional[T]` and `T | None` have one of these as their origin. On Python
+# 3.14+ typing.Union and types.UnionType are the same type.
+_UNION_ORIGINS = (Union, types.UnionType)
+
+
+def _unwrap_optional(klass):
+    """Reduce `Optional[T]` / `T | None` to `T`.
+
+    Matching on `klass.__name__ == "Optional"` stops working on Python 3.14,
+    where `Optional[T].__name__` is "Union"; before 3.14 `T | None` has no
+    `__name__` at all. A union of more than one real type is left unchanged.
+    """
+    while get_origin(klass) in _UNION_ORIGINS:
+        args = [a for a in get_args(klass) if a is not type(None)]
+        if len(args) != 1:
+            break
+        klass = args[0]
+    return klass
 
 
 def fromdict(klass: type, d: Union[Mapping, List], warn_missing_fields=True):
@@ -27,8 +47,11 @@ def fromdict(klass: type, d: Union[Mapping, List], warn_missing_fields=True):
     if d is None:
         return None
 
-    while klass.__name__ == "Optional":
-        klass = klass.__args__[0]  # Reduce Optional[T] -> T
+    klass = _unwrap_optional(klass)
+    if get_origin(klass) in _UNION_ORIGINS:
+        # A union of several real types: its members are alternatives, not
+        # container type arguments, so there is nothing to convert against.
+        return d
 
     def ensure_iterable(d):
         if isinstance(d, Mapping):
@@ -56,12 +79,11 @@ def fromdict(klass: type, d: Union[Mapping, List], warn_missing_fields=True):
                 }
             )
         )
-    if isinstance(d, list) and hasattr(klass, "__args__"):
-        return [fromdict(klass.__args__[0], di, warn_missing_fields) for di in d]
-    if isinstance(d, dict) and hasattr(klass, "__args__"):
-        return {
-            k: fromdict(klass.__args__[1], v, warn_missing_fields) for k, v in d.items()
-        }
+    args = get_args(klass)
+    if isinstance(d, list) and args:
+        return [fromdict(args[0], di, warn_missing_fields) for di in d]
+    if isinstance(d, dict) and len(args) >= 2:
+        return {k: fromdict(args[1], v, warn_missing_fields) for k, v in d.items()}
     return d
 
 
