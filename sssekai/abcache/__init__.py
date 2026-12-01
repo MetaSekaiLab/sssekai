@@ -15,20 +15,14 @@ REGION_OPTIONS = REGION_JP_EN | REGION_ROW
 
 
 class RedactedStr(str):
-    """A credential that behaves like a str but shows `<redacted>` in repr.
-
-    `field(repr=False)` alone is not enough: `dataclasses.asdict` copies the
-    value out of the dataclass, and a plain str there prints in full.
-    """
+    """A str that shows `<redacted>` in repr, also after `dataclasses.asdict`."""
 
     def __repr__(self):
         return "<redacted>"
 
 
 class _RedactsSecrets:
-    """Wrap the fields named in `_secret_fields` as RedactedStr on every
-    assignment: dataclass __init__ (including fromdict() on cache load) and
-    later assignments such as the CLI setting `config.auth_credential`."""
+    """Wraps the fields in `_secret_fields` as RedactedStr on every assignment."""
 
     _secret_fields = ()
 
@@ -311,25 +305,13 @@ class SekaiUserAuthData(_RedactsSecrets):
 
 
 class RedactedHeaders(dict):
-    """Cached request headers (X-Session-Token, CloudFront Cookie, ...).
-    Shows only a count in repr, also after `dataclasses.asdict`."""
-
     def __repr__(self):
         return "<headers: %d values>" % len(self)
-
-    def copy(self):
-        return RedactedHeaders(self)
 
 
 class RedactedSessionHeaders(CaseInsensitiveDict):
-    """`AbCache.headers` replacement that shows only a count in repr. Values
-    stay plain str so requests sends the real tokens."""
-
     def __repr__(self):
         return "<headers: %d values>" % len(self)
-
-    def copy(self):
-        return RedactedSessionHeaders(self)
 
 
 @dataclass
@@ -817,8 +799,6 @@ class AbCache(Session):
 
     def __init__(self, config: Optional[AbCacheConfig] = None):
         super().__init__()
-        # Keep the session/cookie tokens copied in by load() and
-        # update_signatures() out of repr(cache.headers) and vars(cache).
         self.headers = RedactedSessionHeaders(self.headers)
         self.database = SSSekaiDatabase()
         self.config = config or AbCacheConfig(
@@ -914,9 +894,8 @@ class AbCache(Session):
         return cache
 
     def __repr__(self) -> str:
-        # The id keeps two caches apart when they differ only in hidden
-        # credentials: fsspec keys filesystem instances (including chained and
-        # config-supplied ones) by str() of their arguments.
+        # fsspec keys filesystems by str() of their arguments; the id keeps
+        # caches that differ only in hidden credentials apart.
         bundles = (
             len(self.abcache_index.bundles) if self.abcache_index is not None else "N/A"
         )

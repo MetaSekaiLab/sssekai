@@ -26,7 +26,5 @@ def register_as_anonymous_user_sega(cache: AbCache) -> SekaiUserData:
     data = cache.response_to_dict(resp)
     cache.config.auth_credential = data["credential"]
     logger.info("Success. User ID=%s" % cache.config.auth_userID)
-    # Store the dataclass, not the raw response: the credential in a plain
-    # dict would print in full, and attribute access (SEKAI_CREDENTIAL) fails.
     cache.database.sekai_user_data = fromdict(SekaiUserData, data)
     return cache.database.sekai_user_data
