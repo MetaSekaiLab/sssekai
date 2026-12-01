@@ -13,6 +13,35 @@ REGION_JP_EN = {"jp", "en"}
 REGION_ROW = {"tw", "kr", "cn"}
 REGION_OPTIONS = REGION_JP_EN | REGION_ROW
 
+
+class RedactedStr(str):
+    """A credential that behaves like a str but shows `<redacted>` in repr.
+
+    `field(repr=False)` alone is not enough: `dataclasses.asdict` copies the
+    value out of the dataclass, and a plain str there prints in full.
+    """
+
+    def __repr__(self):
+        return "<redacted>"
+
+
+class _RedactsSecrets:
+    """Wrap the fields named in `_secret_fields` as RedactedStr on every
+    assignment: dataclass __init__ (including fromdict() on cache load) and
+    later assignments such as the CLI setting `config.auth_credential`."""
+
+    _secret_fields = ()
+
+    def __setattr__(self, name, value):
+        if (
+            name in self._secret_fields
+            and isinstance(value, str)
+            and not isinstance(value, RedactedStr)
+        ):
+            value = RedactedStr(value)
+        super().__setattr__(name, value)
+
+
 # `Optional[T]` and `T | None` have one of these as their origin. On Python
 # 3.14+ typing.Union and types.UnionType are the same type.
 _UNION_ORIGINS = (Union, types.UnionType)
@@ -88,6 +117,7 @@ def fromdict(klass: type, d: Union[Mapping, List], warn_missing_fields=True):
 
 
 from requests import Session, Response, HTTPError
+from requests.structures import CaseInsensitiveDict
 from msgpack import unpackb, packb
 
 from sssekai import __version__, __version_tuple__
@@ -96,13 +126,16 @@ from sssekai.crypto.APIManager import decrypt, encrypt, get_keyset
 
 
 @dataclass
-class AbCacheConfig:
+class AbCacheConfig(_RedactsSecrets):
+    _secret_fields = ("auth_credential",)
+
     app_region: str
     app_version: str
     app_platform: str
     app_hash: str
 
-    auth_credential: str = None  # JWT token for JP/EN, Base64 encoded JWT token for ROW
+    # JWT token for JP/EN, Base64 encoded JWT token for ROW
+    auth_credential: str = field(default=None, repr=False)
 
     row_ab_version: str = None  # Override AB version in url for ROW
 
@@ -234,13 +267,15 @@ class SekaiUserRegistrationData:
 
 
 @dataclass
-class SekaiUserData:
+class SekaiUserData(_RedactsSecrets):
+    _secret_fields = ("credential", "sessionToken")
+
     userRegistration: SekaiUserRegistrationData
     # JP/EN Only
-    credential: Optional[str] = None
+    credential: Optional[str] = field(default=None, repr=False)
     updatedResources: Optional[dict] = None
     # ROW
-    sessionToken: Optional[str] = None
+    sessionToken: Optional[str] = field(default=None, repr=False)
 
     @property
     def user_credentials(self):
@@ -248,8 +283,10 @@ class SekaiUserData:
 
 
 @dataclass
-class SekaiUserAuthData:
-    sessionToken: str
+class SekaiUserAuthData(_RedactsSecrets):
+    _secret_fields = ("sessionToken",)
+
+    sessionToken: str = field(repr=False)
     appVersion: str
     multiPlayVersion: str
     dataVersion: str
@@ -273,16 +310,48 @@ class SekaiUserAuthData:
     configs: Optional[List[dict]] = None
 
 
+class RedactedHeaders(dict):
+    """Cached request headers (X-Session-Token, CloudFront Cookie, ...).
+    Shows only a count in repr, also after `dataclasses.asdict`."""
+
+    def __repr__(self):
+        return "<headers: %d values>" % len(self)
+
+    def copy(self):
+        return RedactedHeaders(self)
+
+
+class RedactedSessionHeaders(CaseInsensitiveDict):
+    """`AbCache.headers` replacement that shows only a count in repr. Values
+    stay plain str so requests sends the real tokens."""
+
+    def __repr__(self):
+        return "<headers: %d values>" % len(self)
+
+    def copy(self):
+        return RedactedSessionHeaders(self)
+
+
 @dataclass
 class SSSekaiDatabase:
     config: AbCacheConfig = None
-    cached_headers: dict = field(default_factory=dict)
+    cached_headers: dict = field(default_factory=RedactedHeaders)
 
     sekai_user_data: SekaiUserData = None
     sekai_user_auth_data: SekaiUserAuthData = None
     sekai_abcache_index: AbCacheIndex = None
     sekai_system_data: SekaiSystemData = None
     sekai_gameversion_data: SekaiGameVersionData = None
+
+    def __setattr__(self, name, value):
+        # Covers __init__ (fromdict() on cache load) and save().
+        if (
+            name == "cached_headers"
+            and isinstance(value, Mapping)
+            and not isinstance(value, RedactedHeaders)
+        ):
+            value = RedactedHeaders(value)
+        super().__setattr__(name, value)
 
     def reset(self):
         self.sekai_user_data = None
@@ -748,6 +817,9 @@ class AbCache(Session):
 
     def __init__(self, config: Optional[AbCacheConfig] = None):
         super().__init__()
+        # Keep the session/cookie tokens copied in by load() and
+        # update_signatures() out of repr(cache.headers) and vars(cache).
+        self.headers = RedactedSessionHeaders(self.headers)
         self.database = SSSekaiDatabase()
         self.config = config or AbCacheConfig(
             "unknown", "unknown", "unknown", "unknown"

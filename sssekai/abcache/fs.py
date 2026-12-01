@@ -154,7 +154,18 @@ class AbCacheFile(AbstractBufferedFile):
 
 
 # Reference: https://github.com/fsspec/filesystem_spec/blob/master/fsspec/implementations/libarchive.py
-class AbCacheFilesystem(AbstractArchiveFileSystem):
+class _AbCacheFilesystemType(type(AbstractArchiveFileSystem)):
+    def __call__(cls, *args, **kwargs):
+        # fsspec reuses an instance when str() of the arguments matches. An
+        # AbCache passed in directly prints no credentials, so caches for two
+        # accounts would share one filesystem; build a new one for each.
+        cache_obj = kwargs.get("cache_obj", args[1] if len(args) > 1 else None)
+        if cache_obj is not None:
+            kwargs["skip_instance_cache"] = True
+        return super().__call__(*args, **kwargs)
+
+
+class AbCacheFilesystem(AbstractArchiveFileSystem, metaclass=_AbCacheFilesystemType):
     """Filesystem for reading from an AbCache on demand."""
 
     root_marker = "/"
