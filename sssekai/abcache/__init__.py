@@ -1,8 +1,7 @@
 from collections import defaultdict
-from pickle import load, dump
 from typing import BinaryIO, List, Mapping, Optional, Union, Tuple
 from logging import getLogger
-from dataclasses import dataclass, fields, is_dataclass, field
+from dataclasses import dataclass, fields, is_dataclass, field, asdict
 from functools import cached_property
 from base64 import b64encode, b64decode
 import json
@@ -20,6 +19,13 @@ def fromdict(klass: type, d: Union[Mapping, List], warn_missing_fields=True):
     https://stackoverflow.com/a/54769644
     https://gist.github.com/gatopeich/1efd3e1e4269e1e98fae9983bb914f22
     """
+
+    # A missing/null value stays null regardless of the annotated type. Without
+    # this, deserialising a database whose optional dataclass fields are None
+    # (e.g. sekai_user_data on a fresh cache) would call the dataclass with no
+    # arguments and raise. Pickle never hit this because it stored None directly.
+    if d is None:
+        return None
 
     while klass.__name__ == "Optional":
         klass = klass.__args__[0]  # Reduce Optional[T] -> T
@@ -262,6 +268,73 @@ class SSSekaiDatabase:
         self.sekai_abcache_index = None
         self.sekai_system_data = None
         self.sekai_gameversion_data = None
+
+
+# Cache file format.
+#
+# The cache was historically written with ``pickle``. Loading a pickle from an
+# untrusted source (a shared ``abcache.db``, an ``--db``/``--download-filter-
+# cache-diff`` path, or a remote URL opened via fsspec) executes arbitrary code
+# during unpickling -- CWE-502. The cache holds only plain data (dataclasses,
+# dicts, lists, scalars), so it is serialised with msgpack instead, and legacy
+# pickle files are refused rather than unpickled.
+CACHE_MAGIC = b"SSSKCACHE"
+CACHE_FORMAT_VERSION = 1
+
+
+class UnsupportedCacheFormatError(Exception):
+    """Raised when a cache file is not a format this version can safely load.
+
+    This includes the legacy pickle format: it is refused, never unpickled.
+    The abcache is fully regenerable, so callers rebuild it from scratch.
+    """
+
+
+def _serialize_database(database: "SSSekaiDatabase") -> bytes:
+    body = packb(asdict(database), use_bin_type=True)
+    return CACHE_MAGIC + bytes([CACHE_FORMAT_VERSION]) + body
+
+
+def _deserialize_database(data: bytes) -> "SSSekaiDatabase":
+    # A pickle protocol 2+ stream starts with 0x80; protocol 0/1 start with a
+    # printable opcode. Our files always start with CACHE_MAGIC, so anything
+    # that does not is treated as legacy/unknown and refused without decoding.
+    if not data.startswith(CACHE_MAGIC):
+        raise UnsupportedCacheFormatError(
+            "Cache file is not in sssekai's msgpack format "
+            "(likely a legacy pickle cache). Refusing to load it; "
+            "delete the cache file and let sssekai rebuild it."
+        )
+    if len(data) <= len(CACHE_MAGIC):
+        raise UnsupportedCacheFormatError("Cache file is truncated (no format version).")
+    version = data[len(CACHE_MAGIC)]
+    if version != CACHE_FORMAT_VERSION:
+        raise UnsupportedCacheFormatError(
+            "Unsupported cache format version %d (this build writes %d)."
+            % (version, CACHE_FORMAT_VERSION)
+        )
+    body = data[len(CACHE_MAGIC) + 1 :]
+    # Any malformed-but-recognised input is reported as UnsupportedCacheFormatError
+    # rather than leaking a lower-level exception (IndexError, msgpack ValueError,
+    # schema mismatch) that a caller might mishandle.
+    try:
+        raw = unpackb(body, raw=False, strict_map_key=False)
+    except Exception as e:
+        raise UnsupportedCacheFormatError("Cache body is corrupt: %s" % e) from e
+    if not isinstance(raw, dict):
+        raise UnsupportedCacheFormatError("Cache body is not a database object.")
+    try:
+        database = fromdict(SSSekaiDatabase, raw, warn_missing_fields=False)
+    except Exception as e:
+        raise UnsupportedCacheFormatError(
+            "Cache body does not match the database schema: %s" % e
+        ) from e
+    if not isinstance(database, SSSekaiDatabase) or database.config is None:
+        raise UnsupportedCacheFormatError("Cache is missing its config section.")
+    # msgpack has no tuple type, so the internal version comes back as a list.
+    if database.config.version is not None:
+        database.config.version = tuple(database.config.version)
+    return database
 
 
 class AbCacheBundleNotFoundError(Exception):
@@ -723,20 +796,21 @@ class AbCache(Session):
 
     def save(self, f: BinaryIO):
         self._update_request_headers()
-        self.database.cached_headers = self.headers
+        # Store a plain dict: requests' CaseInsensitiveDict is not msgpack-able.
+        self.database.cached_headers = dict(self.headers)
         self.database.config.version = __version_tuple__
         logger.info("Saving cache: %s" % self)
-        dump(self.database, f)
+        f.write(_serialize_database(self.database))
 
     def load(self, f: BinaryIO):
         logger.info("Loading cache")
-        self.database = load(f)
+        self.database = _deserialize_database(f.read())
         if not self.database.config.is_up_to_date:
             logger.warning(
                 "Cache is outdated (cache: %s, current: %s). It's HIGHLY recommended to update the cache to avoid issues."
                 % (self.database.config.cache_version_string, __version__)
             )
-        self.headers.update(self.database.cached_headers)
+        self.headers.update(self.database.cached_headers or {})
         logger.info("Cache loaded: %s" % self)
 
     @staticmethod
