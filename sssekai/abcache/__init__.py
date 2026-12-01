@@ -914,7 +914,13 @@ class AbCache(Session):
         return cache
 
     def __repr__(self) -> str:
-        return f"AbCache(config={self.config} bundles={len(self.abcache_index.bundles) if self.abcache_index is not None else 'N/A'})"
+        # The id keeps two caches apart when they differ only in hidden
+        # credentials: fsspec keys filesystem instances (including chained and
+        # config-supplied ones) by str() of their arguments.
+        bundles = (
+            len(self.abcache_index.bundles) if self.abcache_index is not None else "N/A"
+        )
+        return f"AbCache(config={self.config} bundles={bundles} id={id(self):#x})"
 
     def get_entry_by_bundle_name(self, bundleName: str) -> AbCacheEntry:
         return self.abcache_index.bundles.get(bundleName, None)

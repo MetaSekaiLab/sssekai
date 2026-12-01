@@ -10,6 +10,7 @@ from email.parser import BytesHeaderParser
 from http.client import HTTPConnection
 from io import BytesIO
 
+import fsspec
 import pytest
 from msgpack import packb, unpackb
 from requests import Request, Response
@@ -349,3 +350,46 @@ def test_cached_header_copy_stays_redacted():
     headers = _round_trip(_secret_cache()).database.cached_headers.copy()
     assert headers["Cookie"] == SECRET
     assert SECRET not in repr(headers)
+
+
+@pytest.fixture
+def account_caches():
+    accounts = []
+    for user_id, bundle in [(101, "alpha"), (102, "beta")]:
+        cache = AbCache(AbCacheConfig("jp", "1", "android", "hash", _fake_jwt(user_id)))
+        entry = AbCacheEntry(bundle, bundle, "", "hash", "audio", 0, 1, [], False)
+        cache.database.sekai_abcache_index = AbCacheIndex("1", bundles={bundle: entry})
+        accounts.append(cache)
+    return accounts
+
+
+def test_filesystem_lists_each_accounts_own_index(account_caches):
+    first, second = [AbCacheFilesystem(cache_obj=cache) for cache in account_caches]
+    assert first.ls("/", detail=False) == ["/alpha"]
+    assert second.ls("/", detail=False) == ["/beta"]
+
+
+def test_chained_filesystem_uses_requested_account(account_caches, tmp_path):
+    for account in account_caches:
+        outer, _ = fsspec.core.url_to_fs(
+            "simplecache::abcache://song",
+            simplecache={"cache_storage": str(tmp_path)},
+            abcache={"cache_obj": account},
+        )
+        assert outer.fs.cache is account
+
+
+def test_filesystem_uses_current_configured_account(account_caches, monkeypatch):
+    monkeypatch.setattr(AbCacheFilesystem, "_cache", {})
+    for account in account_caches:
+        monkeypatch.setitem(fsspec.config.conf, "abcache", {"cache_obj": account})
+        assert fsspec.filesystem("abcache").cache is account
+
+
+def test_falsy_cache_fallback_reuses_path_filesystem(tmp_path, monkeypatch):
+    path = tmp_path / "cache.db"
+    with path.open("wb") as stream:
+        _secret_cache().save(stream)
+    monkeypatch.setattr(AbCache, "update_client_headers", lambda self: None)
+    first = AbCacheFilesystem(fo=str(path), cache_obj=False)
+    assert AbCacheFilesystem(fo=str(path), cache_obj=False) is first
