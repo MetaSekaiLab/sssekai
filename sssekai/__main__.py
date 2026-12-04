@@ -299,7 +299,7 @@ This crypto applies to:
     group.add_argument(
         "--auth-credential",
         type=str,
-        help="Credential for API authentication. Can be omitted on JP/EN servers, in which case a guest account would be automatically registered and used.",
+        help="Credential for API authentication. If omitted, the credential saved in the cache is used; on JP/EN servers without one, a guest account is registered and saved.",
         default=None,
     )
     abcache_parser.set_defaults(func=main_abcache)
