@@ -49,3 +49,20 @@ def test_abcache_cli_credential(
     __main__()
     assert seen[0] == expected
 
+
+@pytest.mark.parametrize(
+    "region, token, endpoint, expected",
+    [
+        ("jp", None, "SEKAI_API_SYSTEM_DATA", "none"),
+        ("jp", "solved", "SEKAI_API_SYSTEM_DATA", "solved"),
+        ("jp", "solved", "SEKAI_ISSUE_SIGNATURE_ENDPOINT", None),
+        ("en", "solved", "SEKAI_API_SYSTEM_DATA", None),
+    ],
+)
+def test_waf_token_only_on_jp_game_api(region, token, endpoint, expected):
+    cache = AbCache(AbCacheConfig(region, "7.1.1", "android", "hash"))
+    cache.waf_token = token
+    cache.request = Mock(return_value=Mock(status_code=200))
+    cache.request_packed("GET", getattr(cache, endpoint))
+    headers = cache.request.call_args.kwargs.get("headers") or {}
+    assert headers.get("x-aws-waf-token") == expected

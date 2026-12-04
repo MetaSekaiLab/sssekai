@@ -373,6 +373,7 @@ class AbCacheUserNotAuthenticatedError(Exception):
 
 class AbCache(Session):
     database: SSSekaiDatabase
+    waf_token: str = None  # AWS WAF CAPTCHA token for the JP game API. Not saved.
 
     @property
     def SEKAI_API_ENDPOINT(self):
@@ -649,6 +650,13 @@ class AbCache(Session):
             Response: Response object
         """
         self._update_request_headers()
+        if self.config.app_region == "jp" and url.startswith(self.SEKAI_API_ENDPOINT):
+            # Since 7.1.1 the JP client sends this on every game API request,
+            # with "none" until a captcha has been solved.
+            kwargs["headers"] = {
+                "x-aws-waf-token": self.waf_token or "none",
+                **(kwargs.get("headers") or {}),
+            }
         if data is not None:
             # XXX: packb() does not cover all cases.
             #

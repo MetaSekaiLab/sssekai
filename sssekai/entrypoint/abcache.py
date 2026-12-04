@@ -130,6 +130,7 @@ def main_abcache(args):
         config.asset_version = args.app_asset_version
         if args.auth_credential:
             config.auth_credential = args.auth_credential
+    cache.waf_token = args.waf_token
 
     if args.proxy:
         logger.info("Overriding proxy: %s", args.proxy)

@@ -302,6 +302,12 @@ This crypto applies to:
         help="Credential for API authentication. If omitted, the credential saved in the cache is used; on JP/EN servers without one, a guest account is registered and saved.",
         default=None,
     )
+    group.add_argument(
+        "--waf-token",
+        type=str,
+        help="AWS WAF CAPTCHA token for the JP game API, sent as x-aws-waf-token. Defaults to 'none', as the game does before a captcha is solved.",
+        default=None,
+    )
     abcache_parser.set_defaults(func=main_abcache)
     abserve_parser = subparsers.add_parser(
         "abserve", usage="""AbCache Filesystem Server / Backend"""
