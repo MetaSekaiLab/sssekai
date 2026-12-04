@@ -119,6 +119,7 @@ def main_abcache(args):
         if config.app_region != args.app_region:
             logger.warning("Region differs. (%s->%s) Resetting database." % (config.app_region, args.app_region))
             config.app_region = args.app_region
+            config.auth_credential = None  # credentials are per region
             cache.database.reset()
         config.app_version = args.app_version
         config.app_platform = args.app_platform        
@@ -127,7 +128,9 @@ def main_abcache(args):
         config.asset_hash = args.app_asset_hash
         config.asset_host = args.app_asset_host
         config.asset_version = args.app_asset_version
-        config.auth_credential = args.auth_credential
+        if args.auth_credential:
+            config.auth_credential = args.auth_credential
+    cache.waf_token = args.waf_token
 
     if args.proxy:
         logger.info("Overriding proxy: %s", args.proxy)
