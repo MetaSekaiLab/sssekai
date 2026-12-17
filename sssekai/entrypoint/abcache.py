@@ -218,6 +218,12 @@ def main_abcache(args):
         logger.warning("Continuing with possibly stale cache. To explicitly do this, use --no-update.")
 
     if args.dump:
+        if cache.abcache_index is None:
+            logger.error(
+                "Cannot dump AssetBundle index: no AssetBundle index is available. "
+                "The cache update failed; fix the update failure above, or pass a cache that has an index."
+            )
+            return 1
         dump_path = os.path.expanduser(args.dump)
         dump_path_dir = os.path.dirname(dump_path)
         if dump_path_dir and not os.path.exists(dump_path_dir):
